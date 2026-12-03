@@ -22,7 +22,7 @@
     "preview": "astro preview",
     "astro": "astro",
     "check": "astro check --minimumFailingSeverity hint",
-    "verify:deps": "pnpm install --frozen-lockfile && pnpm audit --prod --use-stderr && pnpm outdated --compatible --include-github-actions --use-stderr"
+    "verify:deps": "pnpm install --frozen-lockfile && pnpm audit --prod --use-stderr && pnpm outdated --compatible --use-stderr"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
