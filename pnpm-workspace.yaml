@@ -5,3 +5,4 @@ update:
 strictDepBuilds: true
 minimumReleaseAge: 4320
 blockExoticSubdeps: true
+trustPolicy: no-downgrade
