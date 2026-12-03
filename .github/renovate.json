@@ -8,6 +8,10 @@
     {
       "minimumReleaseAge": "3 days",
       "matchManagers": ["npm", "github-actions"]
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "pinDigests": true
     }
   ]
 }

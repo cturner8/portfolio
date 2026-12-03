@@ -3,5 +3,5 @@ allowBuilds:
 update:
   githubActions: true
 strictDepBuilds: true
-minimumReleaseAge: 2880
+minimumReleaseAge: 4320
 blockExoticSubdeps: true
