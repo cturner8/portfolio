@@ -15,7 +15,14 @@ const postSchema = ({ image }: SchemaContext) =>
   });
 
 const posts = defineCollection({
-  loader: glob({ pattern: "**/*.{md,mdx}", base: "./src/content/posts" }),
+  loader: glob({
+    pattern:
+      // only include draft posts in development
+      process.env.NODE_ENV === "production"
+        ? ["**/*.{md,mdx}", "!**/*.draft.{md,mdx}"]
+        : "**/*.{md,mdx}",
+    base: "./src/content/posts",
+  }),
   schema: postSchema,
 });
 
