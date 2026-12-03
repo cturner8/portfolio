@@ -31,7 +31,7 @@ jobs:
       - name: Audit production dependencies
         run: pnpm audit --prod --use-stderr
       - name: Check for outdated dependencies
-        run: pnpm outdated --compatible --include-github-actions --use-stderr
+        run: pnpm outdated --compatible --use-stderr
       - name: Run astro check
         run: pnpm check
       - name: Run astro build
