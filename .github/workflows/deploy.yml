@@ -6,6 +6,8 @@ on:
     paths:
       - "public/**"
       - "src/**"
+      - "!src/content/posts/**/*.draft.md"
+      - "!src/content/posts/**/*.draft.mdx"
       - "astro.config.ts"
       - "pnpm-lock.yaml"
       - "tsconfig.json"
