@@ -21,7 +21,7 @@ jobs:
         uses: pnpm/action-setup@v6.1.1
         with:
           run_install: false
-          node-version-file: package.json
+          node-version-file: package_json_file
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
