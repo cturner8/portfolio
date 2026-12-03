@@ -1,3 +1,8 @@
 allowBuilds:
-  esbuild: true
   sharp: true
+update:
+  githubActions: true
+strictDepBuilds: true
+minimumReleaseAge: 4320
+blockExoticSubdeps: true
+trustPolicy: no-downgrade
