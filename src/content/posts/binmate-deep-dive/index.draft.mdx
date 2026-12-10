@@ -2,35 +2,343 @@
 title: 📦 binmate - technical deep dive
 image: ./cover.png
 slug: binmate-deep-dive
-description: A cross-platform binary manager
+description: A technical tour of Binmate's GitHub release discovery, install lifecycle, SQLite state, and CLI/TUI architecture
 added: "3 December 2026"
 tags:
   - go
   - cli
   - tui
+  - sqlite
+  - github-releases
 ---
 
 _Project: [binmate](https://github.com/cturner8/binmate)_
 
-## What I Built
+## Why Binmate Exists
 
-A cross-platform binary manager.
+Installing a command-line tool from a GitHub release is easy once. Keeping several tools up to date, selecting the correct release asset for your machine, switching to an older version when something breaks, and remembering what is installed is the harder part.
 
-> This was originally developed for the 2026 DEV Copilot CLI Challenge, [finishing in third place](https://dev.to/devteam/congrats-to-the-github-copilot-cli-challenge-winners-2240). Read the original [challenge submission](/post/binmate-a-binary-version-manager)
+**[binmate](https://github.com/cturner8/binmate)** is a Go application that turns that lifecycle into a repeatable system. It combines two interfaces—a command-line interface for scripts and a terminal user interface for exploration—over the same installation and version-management services.
 
-### Key Features
+> This was originally developed for the 2026 DEV Copilot CLI Challenge, [finishing in third place](https://dev.to/devteam/congrats-to-the-github-copilot-cli-challenge-winners-2240). The [original challenge submission](/post/binmate-a-binary-version-manager) focuses on the project and my use of Copilot CLI; this post looks inside the application.
 
-- Browse and manage binaries with an interactive terminal user interface
-- Automate binary management with command-line commands
-- Install multiple versions and switch between them
-- Fetch releases from GitHub repositories
-- Track installations and versions in SQLite
-- Verify downloaded binaries with checksums
+At a high level, Binmate supports:
 
-### Tech Stack
+- adding tools from GitHub release URLs or a JSON configuration file;
+- finding the release asset that matches the current OS, architecture, and format;
+- installing several versions without overwriting earlier installations;
+- switching the active version through one stable executable path;
+- checking for and installing updates;
+- importing binaries that already exist on the filesystem; and
+- browsing and managing the same state from either Cobra commands or a Bubble Tea TUI.
 
-- Go
-- Bubble Tea
-- Cobra
-- Viper
-- SQLite
+## Architecture
+
+The repository is organised around a relatively thin delivery layer and a shared core:
+
+```text
+cmd/
+  main.go                       # Cobra composition and application lifecycle
+
+internal/
+  cli/                          # One package per command
+  tui/                          # Bubble Tea model, messages, views, and commands
+  core/
+    binary/                     # Add, import, list, and remove operations
+    config/                     # Viper configuration and database reconciliation
+    crypto/                     # SHA-256 and digest verification
+    install/                    # Download extraction and installation
+    url/                        # GitHub release URL parsing
+    version/                    # Version listing, activation, and switching
+  database/
+    repository/                 # SQLite repositories and aggregate queries
+  providers/
+    github/                     # GitHub release, asset, auth, and repository APIs
+```
+
+[Cobra](https://github.com/spf13/cobra) is the entry point. The root command launches the TUI when no subcommand is supplied, while commands such as `install`, `switch`, `update`, and `check` provide script-friendly access to the same core packages.
+
+The startup path in [`cmd/main.go`](https://github.com/cturner8/binmate/blob/dev/cmd/main.go) is responsible for:
+
+1. reading configuration and setting the log level;
+2. resolving and initialising the SQLite database;
+3. running database migrations;
+4. creating a repository service;
+5. injecting that service and the configuration into command packages; and
+6. closing the database after the command finishes.
+
+That composition is deliberately centralised. Commands and TUI actions do not create independent database connections; they operate through the repository service prepared by the application entry point. Provider clients are created at the core boundary only when an operation needs one.
+
+## Configuration as Desired State
+
+Binmate accepts configuration from:
+
+- an explicit `--config` path;
+- `BINMATE_CONFIG_PATH`; or
+- the platform configuration directory, with Binmate looking in a `binmate` subdirectory.
+
+[Viper](https://github.com/spf13/viper) unmarshals the file into global defaults, TUI settings, and a list of binary definitions. A shortened definition looks like this:
+
+```json
+{
+  "version": 1,
+  "global": {
+    "installPath": "/home/me/.local/bin",
+    "providers": {
+      "github": {
+        "authenticated": true
+      }
+    }
+  },
+  "binaries": [
+    {
+      "id": "gh",
+      "name": "gh",
+      "provider": "github",
+      "path": "cli/cli",
+      "format": ".tar.gz"
+    }
+  ]
+}
+```
+
+A binary-level install path overrides the global install path, and provider authentication defaults can be inherited by each binary. The merged configuration is then reconciled into SQLite by [`SyncFromConfig`](https://github.com/cturner8/binmate/blob/dev/internal/database/repository/binaries.go).
+
+Synchronisation uses a digest of the effective fields rather than updating every row on every launch. That gives each configured binary a useful desired-state model:
+
+- new configuration entries are inserted;
+- changed entries are updated when their digest changes;
+- config-managed entries removed from the file are deleted;
+- binaries added manually through the CLI or TUI are retained; and
+- `source` records whether a binary is `config`-managed or `manual`.
+
+Launching Binmate into the TUI performs this reconciliation before the UI starts. The `sync` command exposes the operation explicitly as well.
+
+## The SQLite State Model
+
+Binmate's state is intentionally local. The schema in [`internal/database/schema.go`](https://github.com/cturner8/binmate/blob/dev/internal/database/schema.go) separates the identity of a tool from the versions installed for it and the version currently active.
+
+| Table           | Responsibility                                                                                                             |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `binaries`      | Stable definition: ID, name, provider, repository path, format, install path, regexes, authentication, and config metadata |
+| `installations` | One record per installed version, including its path, source URL, checksum, algorithm, file size, and install time         |
+| `versions`      | The active installation and symlink path for each binary                                                                   |
+| `downloads`     | Download metadata and cache state                                                                                          |
+| `logs`          | Structured operation records and diagnostics                                                                               |
+| `migrations`    | Applied database schema versions                                                                                           |
+
+An important distinction is that **a binary is not an installation**. For example, `gh` can exist in `binaries` without any downloaded version. Once installed, `installations` can contain `v2.80.0`, `v2.79.0`, and other releases independently. The `versions` row points to only one of those installation records.
+
+Foreign keys and uniqueness constraints enforce the core relationships:
+
+- a binary has many installations;
+- a binary/version pair is unique;
+- each binary has at most one active-version row; and
+- deleting a binary cascades to dependent installations and version state.
+
+The repository layer also has aggregate queries used heavily by the CLI and TUI. `ListWithVersionDetails` joins binary, active-installation, and installation-count data in one query so an overview can be rendered without issuing another query for every row.
+
+## What Happens During an Install
+
+The central install path is [`internal/core/install/service.go`](https://github.com/cturner8/binmate/blob/dev/internal/core/install/service.go). A command such as:
+
+```bash
+binmate install --binary gh --version v2.80.0
+```
+
+sets off this sequence:
+
+1. **Load the binary definition.** Binmate resolves `gh` from SQLite and confirms that the configured provider is supported. At present, installation is implemented for GitHub releases.
+2. **Create an authenticated client if required.** Authentication can be configured globally or per binary.
+3. **Resolve the release.** `latest` uses GitHub's latest-release endpoint; an explicit version uses the tag endpoint. A `releaseRegex` can adapt common tag conventions where the user-facing version and release tag differ.
+4. **Select an asset.** By default, the provider filters release assets using the current Go runtime's OS and architecture plus the configured archive format. A custom `assetRegex` replaces that standard filtering for non-standard naming schemes.
+5. **Download through the GitHub API.** Binmate requests the asset by ID from the authenticated API endpoint rather than relying on the browser download URL.
+6. **Write defensively.** The response is copied to a temporary file in the Binmate cache directory and renamed into place on the same filesystem.
+7. **Verify the archive when possible.** If GitHub supplies an asset digest, Binmate verifies it before extraction.
+8. **Extract or copy the executable.** Raw files, ZIP files, and `.tar.gz` archives are supported. Each version is placed under a binary/version-specific managed path.
+9. **Identify the installed binary.** Binmate calculates a SHA-256 checksum and records the extracted file's size.
+10. **Activate and record the version.** It creates or replaces the stable executable link, then writes the installation and active-version records.
+
+If a requested version is already installed, the install flow still resolves and downloads the release asset, but it skips extraction and makes the existing installation active. `switch` avoids that provider work entirely because it operates only on a local installation record.
+
+`latest` is resolved to the release's actual tag before it is recorded, so the database contains a concrete version rather than a moving `latest` value.
+
+### Selecting the Right Release Asset
+
+GitHub projects name release assets in many different ways. Binmate starts with predictable filtering rules:
+
+- `linux`, `darwin`/`macos`/`osx`, or `windows`/`win`;
+- `amd64`, `x86_64`, `x64`, `arm64`, `aarch64`, and related architecture names;
+- the configured extension.
+
+An `assetRegex` replaces those defaults when a repository uses a non-standard layout. The standard filter handles collisions such as avoiding `win` matching `darwin` and excluding Android assets from ordinary Linux matching. If several assets remain, [`SelectBestAsset`](https://github.com/cturner8/binmate/blob/dev/internal/providers/github/filter_assets.go) prefers common archive formats and simpler filenames.
+
+This is intentionally a heuristic rather than a promise that every repository can be installed without configuration. `assetRegex` is the escape hatch for release layouts that cannot be inferred reliably.
+
+## Switching Versions
+
+The physical installation and the executable exposed through `PATH` are separate.
+
+Installed files are stored by binary and version, typically below:
+
+```text
+~/.local/share/binmate/versions/<binary>/<version>/<executable>
+```
+
+The path selected for activation is normally:
+
+```text
+~/.local/bin/<binary-name>
+```
+
+On Unix-like platforms that stable path is a symlink to one of the stored version files. A binary can override its install directory or expose itself through an alias.
+
+When `binmate switch gh v2.79.0` runs, the [version service](https://github.com/cturner8/binmate/blob/dev/internal/core/version/service.go):
+
+1. loads the binary;
+2. finds the matching installation;
+3. replaces the existing stable symlink; and
+4. updates the `versions` record.
+
+Older versions remain available for rollback, and the operation does not need network access. Removing a binary can delete only its database records or, with `--files`, remove the stable link and all managed installation directories too.
+
+## Importing Existing Binaries
+
+Not everything starts as a fresh download. The import workflow accepts a local executable and can:
+
+- associate it with a GitHub release URL;
+- preserve a caller-supplied version or extract one from the URL;
+- calculate its checksum;
+- copy it into Binmate-managed version storage; or
+- keep it at its original location.
+
+Imports without a release URL use the `local` provider and receive a generated `imported-<timestamp>` version when no explicit version is supplied. Managed imports are activated in the same way as downloaded releases.
+
+This also supports Binmate's own installer: after installation, the script can import the installed Binmate binary so the application participates in its own future version and update workflow.
+
+## One Core, Two Interfaces
+
+### CLI
+
+The CLI is divided into command packages under `internal/cli`. The current command surface includes:
+
+| Command           | Purpose                                               |
+| ----------------- | ----------------------------------------------------- |
+| `add`             | Add a binary definition from a release URL or config  |
+| `import`          | Bring an existing executable under management         |
+| `install`         | Install and activate a release                        |
+| `list`            | Show binaries and installation details                |
+| `versions`        | List versions installed for a binary                  |
+| `check`           | Compare active installations with the latest releases |
+| `switch`          | Activate an already-installed version                 |
+| `update`          | Install and activate the latest release               |
+| `remove`          | Delete definitions and optionally their files         |
+| `sync` / `config` | Reconcile or inspect configuration                    |
+| `version`         | Report application build metadata                     |
+
+Because these commands call the core services rather than duplicating install logic, command output and TUI actions share the same constraints, checks, and database effects.
+
+### TUI
+
+The interactive side is built with [Bubble Tea](https://github.com/charmbracelet/bubbletea), [Bubbles](https://github.com/charmbracelet/bubbles), and [Lip Gloss](https://github.com/charmbracelet/lipgloss).
+
+Bubble Tea's `Init`/`Update`/`View` structure is a good fit for a stateful management screen:
+
+- `Init` starts background commands to load binaries and, depending on configuration, resolve GitHub authentication;
+- commands perform database or network work outside the render loop;
+- typed messages report results such as `binaryInstalledMsg`, `versionsLoadedMsg`, or `configSyncedMsg`;
+- `Update` applies each result to the model and requests another command when refreshed data is needed; and
+- views render binaries, versions, forms, release details, and status messages from that model.
+
+The TUI model includes explicit state for search, sorting, filters, bulk selection, add/install/import forms, confirmations, GitHub data, and operation progress. Long-running work can therefore update the interface without blocking keyboard input on synchronous network calls.
+
+Beyond mirroring the CLI, the TUI adds workflows that are easier to explore interactively:
+
+- regex-aware search;
+- provider, format, and install-status filters;
+- sorting by name, provider, update time, or install count;
+- bulk removal;
+- release-note and repository-information views;
+- available-release browsing; and
+- repository starring when authenticated.
+
+## GitHub Authentication
+
+Authentication is optional per binary, but clients need a token for repositories or API usage configured as authenticated.
+
+Token resolution has an explicit priority:
+
+1. `BINMATE_GITHUB_ASKPASS`
+2. `GITHUB_ASKPASS`
+3. `BINMATE_GITHUB_TOKEN`
+4. `GITHUB_TOKEN`
+
+An askpass entry is a script path. Binmate executes it and uses the trimmed output as the token, while the static-token alternatives come from the environment.
+
+The client adds the bearer token through a custom `http.RoundTripper`, keeping authentication out of the provider's release and metadata functions. This also explains why asset downloads use the GitHub API asset endpoint: the public browser URL is not the same request path for bearer-authenticated downloads.
+
+The TUI can resolve askpass once at startup or defer resolution until an authenticated operation is needed. CLI commands resolve a client for each binary operation.
+
+## Cross-Platform Release Engineering
+
+Binmate's own release process is designed to exercise the same cross-platform problem it solves.
+
+[GoReleaser](https://github.com/goreleaser/goreleaser) builds static binaries with `CGO_ENABLED=0` for:
+
+- Linux on amd64 and arm64;
+- macOS on amd64 and arm64; and
+- Windows on amd64 and arm64.
+
+The use of the pure-Go `modernc.org/sqlite` driver avoids requiring a C toolchain in the release artefacts. GoReleaser injects the version, commit, and build date, creates platform-appropriate archives, generates SHA-256 checksums, and attaches release notes.
+
+The release workflow first runs the Go tests with the race detector and only publishes after that job succeeds. Installation scripts for Unix and PowerShell fetch the correct release archive, then optionally add the installed Binmate executable to Binmate's own managed state.
+
+The project also publishes a VitePress [documentation site](https://binmate.cturner8.dev). A GitHub Pages workflow handles the default public path.
+
+## How the Project Tests the Lifecycle
+
+The codebase has unit tests around URL parsing, asset selection, archive extraction, checksum verification, repositories, config synchronisation, services, and TUI state transitions.
+
+The regular pull-request workflow runs:
+
+```bash
+go test -race -coverprofile=coverage.out ./...
+```
+
+That is complemented by a manually triggered E2E workflow. It builds a test matrix from selected operating systems and architectures, uses PowerShell on Windows and shell scripts elsewhere, and uploads logs from each combination.
+
+The E2E coverage is important here because most of Binmate's risks sit at boundaries that unit tests cannot fully represent:
+
+- platform-specific asset names;
+- filesystem and symlink behaviour;
+- archive layouts;
+- release-tag inputs;
+- installer scripts;
+- authentication;
+- and the full transition from download to an executable on `PATH`.
+
+## Design Boundaries and Future Directions
+
+The repository is also a useful example of making a useful boundary explicit rather than pretending a system is more general than it is.
+
+- **GitHub is the only install provider today.** The data model records a provider, but the install service currently rejects other provider values.
+- **Asset discovery is configurable rather than universal.** Runtime OS/architecture matching covers common conventions; `assetRegex` handles the rest.
+- **Activation uses a stable filesystem entry.** This keeps version switching simple and offline, while making path ownership and permissions part of the design.
+- **Configuration and runtime state are separate.** JSON describes configured desired state, while SQLite records what actually exists and which installation is active.
+- **CLI and TUI orchestration share core services.** Interface code can evolve without creating a second install implementation.
+
+The natural extension points are therefore clear: add provider interfaces behind the GitHub-specific implementation, enrich download/cache management, broaden archive and checksum formats, and continue expanding the cross-platform E2E matrix.
+
+## Takeaway
+
+Binmate is not only a downloader. It combines release discovery, platform selection, integrity checking, extraction, local persistence, activation, and two user interfaces into one version-management lifecycle.
+
+The key architectural decision is the separation between:
+
+- a **configured binary definition**;
+- one or more **installed versions**; and
+- a single **active version**.
+
+That split is what makes updates reversible and gives both the CLI and TUI a coherent shared model.
+
+The [source code](https://github.com/cturner8/binmate), [demo](https://github.com/cturner8/binmate/blob/dev/DEMO.md), and [project documentation](https://binmate.cturner8.dev/) contain the installation instructions, full command reference, and platform-specific examples.
