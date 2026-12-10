@@ -32,8 +32,9 @@ Run commands from the repository root with the pinned pnpm version from `package
 - Keep strict TypeScript/Astro compatibility: `tsconfig.json` enables `strict`, unused-local/parameter checks, and `verbatimModuleSyntax`. Run `pnpm check` after changing `.astro`, `.ts`, or content schemas.
 - Post frontmatter requires `title`, `slug`, `description`, `added`, and `tags`. `updated` and `image` are optional. Keep covers and other post-specific assets beside the post entry and use relative image paths. Always reference `src/content.config.ts` as the source of truth.
 - Name work-in-progress entries `*.draft.md` or `*.draft.mdx`; publish by removing `.draft`.
+- Post content is written in British English, not American English. For example, colour not color, organise not organize.
 - Reuse the inferred `Post` type from `src/content.config.ts` or `CollectionEntry<"posts">` rather than duplicating content shapes.
-- Use `getCollection("posts")` for post-derived UI and static paths so development/production draft behavior stays centralized in the collection loader.
+- Use `getCollection("posts")` for post-derived UI and static paths so development/production draft behaviour stays centralized in the collection loader.
 - Keep site links root-relative because the configured Astro base is `/`. Use data from `src/content/settings.json` instead of duplicating profile metadata in components.
 - Global design tokens and cross-page styling live in `src/style/global.css`; component-only styling belongs in that component's scoped `<style>` block. The CSS uses the `--font` variable populated by Astro Fonts.
 - MDX posts may import components with paths relative to the post directory. The existing `Video.astro` component is the shared YouTube embed.
